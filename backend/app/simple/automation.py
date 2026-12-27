@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -20,7 +20,7 @@ from app.core.logging import bind_job_context, clear_job_context, get_logger
 from app.core.time import utc_now
 from app.errors import AppError
 from app.models.enums import MediaType
-from app.services.tv_pack import classify_tv_pack, tv_pack_rank
+from app.services.tv_pack import classify_tv_pack, tv_pack_rank, verified_episode_range
 from app.services.variety import (
     is_variety,
     is_within_latest_window,
@@ -56,7 +56,7 @@ from app.simple.models import (
     ReleaseSearch,
 )
 from app.simple.regions import NextFindRegion, nextfind_regions
-from app.simple.schemas import AutomationPolicyUpdate
+from app.simple.schemas import AutomationPolicyUpdate, SimulationRequest
 from app.simple.service import get_or_create_search, get_search
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -145,6 +145,23 @@ def _record_search_outcome(
     else:
         media.search_miss_count += 1
         media.next_search_at = now + _search_cooldown(media.search_miss_count, policy)
+
+
+def score_floor(
+    policy: AutomationPolicy | SimulationRequest,
+    media: LibraryMediaItem,
+    misses: int | None = None,
+) -> float:
+    if media.minimum_score_override is not None:
+        return media.minimum_score_override
+    score = policy.minimum_score
+    if policy.era_scores and media.year is not None:
+        band = sum(media.year >= start for start in (2000, 2011, 2016, 2021))
+        score = policy.era_scores[band]
+    attempts = media.search_miss_count if misses is None else misses
+    if policy.scarcity_discount and (attempts or 0) >= 3:
+        return max(0.0, round(score - policy.scarcity_discount, 6))
+    return score
 
 
 async def get_policy(session: AsyncSession) -> AutomationPolicy:
@@ -292,7 +309,8 @@ async def quick_fill_media(
         seasons=season_context,
         variety=is_variety(media.genre_ids),
         latest_episode_window=policy.variety_recent_episodes,
-        minimum_score=media.minimum_score_override,
+        minimum_score=score_floor(policy, media),
+        individual_floor=media.minimum_score_override is not None,
     )
     _record_search_outcome(media, found_candidate=selected is not None, policy=policy)
     await session.commit()
@@ -301,13 +319,18 @@ async def quick_fill_media(
 
     # A person asked for this title, but which release to take was the
     # policy's pick; the record says so.
+    expected = (
+        expected_range(selected, season_context)
+        if policy.verify_episode_ranges and not is_variety(media.genre_ids) else None
+    )
     with audit.scope(reason=_selection_reason(origin, selected, len(candidates))):
         download = await submit_download(
             session,
             candidate_id=selected.id,
             # The operator asked for this specific item; the soft-warning
             # confirmation is the policy's call, exactly as for the scheduler.
-            confirm_warnings=policy.allow_warnings,
+            confirm_warnings=policy.allow_warnings or expected is not None,
+            expected_episodes=expected,
             pt_factory=pt_factory,
             qb_factory=qb_factory,
         )
@@ -990,6 +1013,8 @@ async def _execute_job(
             or (existing_download is None or existing_download.state == DownloadState.ERROR)
             or coverage is not None
         )
+        prior_misses = media.search_miss_count
+        expected: tuple[int, int] | None = None
         previous_selection = selected
         if should_refresh_selection:
             if media.media_type.value not in policy.media_types:
@@ -1038,7 +1063,8 @@ async def _execute_job(
                     seasons=season_context,
                     variety=media_is_variety,
                     latest_episode_window=policy.variety_recent_episodes,
-                    minimum_score=media.minimum_score_override,
+                    minimum_score=score_floor(policy, media),
+                    individual_floor=media.minimum_score_override is not None,
                 )
                 if (
                     selected is not None
@@ -1050,7 +1076,10 @@ async def _execute_job(
                     _refresh_candidate(previous_selection, selected)
                     selected = previous_selection
                 job.selected_candidate_id = selected.id if selected else None
+                if selected and policy.verify_episode_ranges and not media_is_variety:
+                    expected = expected_range(selected, season_context)
                 job.decision = {
+                    "effective_floor": score_floor(policy, media),
                     "outcome": (
                         "no_match"
                         if selected is None
@@ -1176,8 +1205,16 @@ async def _execute_job(
                         seasons=current_seasons,
                         variety=is_variety(current_media.genre_ids),
                         latest_episode_window=current_policy.variety_recent_episodes,
-                        minimum_score=current_media.minimum_score_override,
+                        minimum_score=score_floor(current_policy, current_media, prior_misses),
+                        individual_floor=current_media.minimum_score_override is not None,
                     )
+                    if expected and expected_range(current_candidate, current_seasons) != expected:
+                        accepted = None
+                        rejected.append({
+                            "candidate_id": current_candidate.id,
+                            "title": current_candidate.title,
+                            "reasons": ["整季集数证据已变化"],
+                        })
                     if current_media.media_type.value not in current_policy.media_types:
                         accepted = None
                         rejected.append(
@@ -1255,6 +1292,7 @@ async def _execute_job(
                         qb_factory=qb_factory,
                         on_download=link_download,
                         write_guard=guard_write,
+                        expected_episodes=expected,
                     )
                 job.download_id = download.id
                 job.decision = {**job.decision, "download_state": download.state.value}
@@ -1452,6 +1490,18 @@ class SeasonContext:
     known: frozenset[int] | None = None
     complete: frozenset[int] | None = None
     missing_episodes: frozenset[int] | None = None
+    completed_counts: dict[int, int] = field(default_factory=dict)
+
+
+def expected_range(candidate: ReleaseCandidate, context: SeasonContext) -> tuple[int, int] | None:
+    if set(candidate.warnings or ()) - {"TV_PACK_UNVERIFIED"}:
+        return None
+    if not _EXACT_IDENTITY_REASONS.intersection(candidate.reasons or ()):
+        return None
+    return verified_episode_range(
+        candidate.title, candidate.season_coverage or [], candidate.episode_coverage or [],
+        candidate.file_count, context.completed_counts,
+    )
 
 
 async def _season_context(session: AsyncSession, media: LibraryMediaItem) -> SeasonContext:
@@ -1475,8 +1525,17 @@ async def _season_context(session: AsyncSession, media: LibraryMediaItem) -> Sea
             Episode.state == EpisodeState.MISSING,
         )
     )
-    missing = frozenset(missing_rows)
+    return season_context(seasons, frozenset(missing_rows))
+
+
+def season_context(seasons: list[MediaSeason], missing: frozenset[int]) -> SeasonContext:
+    if not seasons:
+        return SeasonContext()
     return SeasonContext(
+        completed_counts={
+            row.season_number: row.episode_count for row in seasons
+            if row.is_complete and row.episode_count == row.aired_episode_count
+        },
         known=frozenset(row.season_number for row in seasons),
         complete=frozenset(row.season_number for row in seasons if row.is_complete),
         # No episode rows at all means the library has no per-episode view of
@@ -1534,12 +1593,19 @@ def _choose_candidate(
     variety: bool = False,
     latest_episode_window: int = 0,
     minimum_score: float | None = None,
+    individual_floor: bool | None = None,
+    preview_scores: list[float] | None = None,
+    verify_ranges: bool | None = None,
 ) -> tuple[ReleaseCandidate | None, list[dict[str, object]]]:
     rejected: list[dict[str, object]] = []
     eligible: list[ReleaseCandidate] = []
     # A per-media override beats the policy-wide bar, so one show can be
     # loosened or tightened without moving the threshold for everything else.
-    score_floor = policy.minimum_score if minimum_score is None else minimum_score
+    threshold = policy.minimum_score if minimum_score is None else minimum_score
+    if individual_floor is None:
+        individual_floor = minimum_score is not None
+    if verify_ranges is None:
+        verify_ranges = policy.verify_episode_ranges
     # For a variety show the newest episode on offer defines the window: only
     # releases inside it are chased, so following a show never turns into
     # pulling down its entire back catalogue.
@@ -1574,7 +1640,11 @@ def _choose_candidate(
         # to match rejects every release the show will ever have.
         if "YEAR_MISMATCH" in hard_warnings and not exact_identity and not variety:
             reasons.append("资源年份与目标影视不匹配")
-        if "TV_PACK_UNVERIFIED" in hard_warnings and not variety:
+        verified = (
+            verify_ranges and media_type == MediaType.TV and not variety
+            and seasons is not None and expected_range(candidate, seasons) is not None
+        )
+        if "TV_PACK_UNVERIFIED" in hard_warnings and not variety and not verified:
             reasons.append("无法确认资源为全集包或完整季包")
         if "PARTIAL_PACK" in warning_set and media_type != MediaType.TV:
             reasons.append("资源不是完整资源包")
@@ -1591,6 +1661,7 @@ def _choose_candidate(
                 reasons.append("缺少精确 ID，且无法确认影视类型匹配")
         if (
             media_type == MediaType.TV
+            and not verified
             and not _tv_pack_rank(candidate)
             and "无法确认资源为全集包或完整季包" not in reasons
         ):
@@ -1605,9 +1676,9 @@ def _choose_candidate(
                 episode, newest_episode, latest_episode_window
             ):
                 reasons.append(f"第 {episode} 集不在最新 {latest_episode_window} 集范围内")
-        if candidate.score < score_floor:
+        if candidate.score < threshold:
             reasons.append(
-                "评分低于本片单独设置的门槛" if minimum_score is not None else "评分低于策略门槛"
+                "评分低于本片单独设置的门槛" if individual_floor else "评分低于策略门槛"
             )
         if (candidate.seeders or 0) <= 0:
             reasons.append("当前没有做种，不能自动下载")
@@ -1638,6 +1709,8 @@ def _choose_candidate(
             rejected.append(
                 {"candidate_id": candidate.id, "title": candidate.title, "reasons": reasons}
             )
+            if preview_scores is not None:
+                continue
             _events.info(
                 "candidate_rejected",
                 candidate_id=candidate.id,
@@ -1650,6 +1723,9 @@ def _choose_candidate(
         else:
             eligible.append(candidate)
 
+    if preview_scores is not None:
+        preview_scores.extend(c.score for c in eligible)
+        return None, rejected
     if not eligible:
         _events.info(
             "no_candidate_selected",
@@ -1690,7 +1766,7 @@ def _same_torrent(left: ReleaseCandidate, right: ReleaseCandidate) -> bool:
 
 
 def _refresh_candidate(target: ReleaseCandidate, source: ReleaseCandidate) -> None:
-    for field in (
+    for attribute in (
         "title",
         "size_bytes",
         "seeders",
@@ -1707,7 +1783,7 @@ def _refresh_candidate(target: ReleaseCandidate, source: ReleaseCandidate) -> No
         "warnings",
         "info_hash",
     ):
-        setattr(target, field, getattr(source, field))
+        setattr(target, attribute, getattr(source, attribute))
 
 
 def _candidate_rank(

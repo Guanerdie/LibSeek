@@ -58,6 +58,22 @@ beforeEach(() => {
 })
 
 describe('monitoring page', () => {
+  it('flags overdue imports and separates sync events from downloads', async () => {
+    mocks.overview.mockResolvedValueOnce(stats({ issues: {
+      last_submission: null, events: { AUTOMATION_SYNC_FAILED: { count: 2, latest: '2026-12-20T00:00:00Z' } },
+      items: [{ media_id: 'a', title: 'Example', since: '2026-12-01T00:00:00Z', hours: 192,
+        progress: 1, kind: 'pending', state: 'COMPLETED', marked: false }],
+    } }))
+    const wrapper = mount(MonitoringView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    const center = wrapper.get('.issue-center')
+    expect(center.text()).toContain('超期')
+    await center.findAll('button')[3]!.trigger('click')
+    expect(center.text()).toContain('自动同步失败')
+    expect(center.text()).toContain('2 次')
+    expect(center.text()).not.toContain('超期')
+  })
+
   it('summarises coverage, weekly success rate and errored downloads', async () => {
     mocks.overview.mockResolvedValueOnce(stats())
     const wrapper = mount(MonitoringView)

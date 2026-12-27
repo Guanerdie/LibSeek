@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -402,7 +402,29 @@ class IdentityRequest(BaseModel):
     tmdb_id: int | None = Field(default=None, gt=0)
 
 
-class AutomationPolicyUpdate(BaseModel):
+class SelectionRules(BaseModel):
+    # Empty preserves the global threshold, otherwise the five fixed era bands.
+    era_scores: list[Annotated[float, Field(ge=0, le=1)]] = Field(
+        default_factory=list, max_length=5
+    )
+    scarcity_discount: float = Field(default=0, ge=0, le=0.1)
+    verify_episode_ranges: bool = False
+
+    @field_validator("era_scores")
+    @classmethod
+    def complete_eras(cls, scores: list[float]) -> list[float]:
+        if len(scores) not in (0, 5):
+            raise ValueError("provide all five era thresholds or an empty list")
+        return scores
+
+
+class SimulationRequest(SelectionRules):
+    model_config = ConfigDict(extra="forbid")
+    minimum_score: float = Field(ge=0, le=1)
+    window_days: Literal[7, 30] = 7
+
+
+class AutomationPolicyUpdate(SelectionRules):
     enabled: bool = False
     dry_run: bool = True
     auto_identify: bool = True

@@ -31,6 +31,8 @@ import type {
   Principal,
   QuickFillResult,
   ScoreDistribution,
+  SelectionRules,
+  SimulationResult,
 } from '../types'
 
 interface ErrorPayload {
@@ -360,6 +362,12 @@ export const automationApi = {
 }
 
 export const statsApi = {
+  simulate: (rules: SelectionRules & { window_days: number }) =>
+    request<SimulationResult>('/api/automation/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rules),
+    }),
   overview: () => request<AutomationStats>('/api/stats'),
   scoreDistribution: () =>
     request<ScoreDistribution>('/api/automation/score-distribution'),

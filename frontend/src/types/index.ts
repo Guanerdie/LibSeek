@@ -313,7 +313,57 @@ export interface DailyDownload {
   updated_at: string
 }
 
+export interface SelectionRules {
+  minimum_score: number
+  era_scores: number[]
+  scarcity_discount: number
+  verify_episode_ranges: boolean
+}
+
+export interface SimulationResult {
+  generated_at: string
+  window_days: number
+  searched: number
+  covered: number
+  cooling: number
+  with_results: number
+  eligible: number
+  current: number
+  proposed: number
+  gained: number
+  lost: number
+  reasons: Record<string, number>
+  items: Array<{
+    media_id: string
+    title: string
+    year: number | null
+    threshold: number
+    best_score: number | null
+    proposed: boolean
+    current: boolean
+    override: boolean
+  }>
+}
+
+export interface MonitoringIssues {
+  last_submission: string | null
+  events: Record<string, { count: number; latest: string }>
+  items: Array<{
+    kind: 'pending' | 'stalled' | 'error'
+    media_id: string
+    title: string
+    since: string
+    hours: number
+    progress: number
+    state: string
+    marked: boolean
+  }>
+}
+
 export interface AutomationPolicy {
+  era_scores?: number[]
+  scarcity_discount?: number
+  verify_episode_ranges?: boolean
   enabled: boolean
   dry_run: boolean
   auto_identify: boolean
@@ -439,6 +489,7 @@ export interface StatsRun {
 }
 
 export interface AutomationStats {
+  issues?: MonitoringIssues
   window_days: number
   generated_at: string
   search_trend: StatsTrendPoint[]

@@ -7,6 +7,7 @@ import AutomationRunOutcomes from '../components/AutomationRunOutcomes.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
 import Pagination from '../components/Pagination.vue'
+import StrategySimulator from '../components/StrategySimulator.vue'
 import StatusPill from '../components/StatusPill.vue'
 import type {
   AutomationJob,
@@ -31,6 +32,9 @@ const form = reactive({
   site_ids: ['avistaz'],
   media_types: ['movie', 'tv'] as Array<'movie' | 'tv'>,
   minimum_score: 0.7,
+  era_scores: [] as number[],
+  scarcity_discount: 0,
+  verify_episode_ranges: false,
   minimum_seeders: 1,
   max_size_gib: '',
   allow_warnings: false,
@@ -59,6 +63,7 @@ const tabs = [
   { id: 'scope', label: '搜索范围' },
   { id: 'quality', label: '选种标准' },
   { id: 'advanced', label: '高级' },
+  { id: 'simulate', label: '策略模拟' },
 ] as const
 const activeTab = ref<(typeof tabs)[number]['id']>('basic')
 
@@ -196,7 +201,9 @@ let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined
 let pollGeneration = 0
 let isMounted = false
 
+const policyRevision = ref(0)
 function applyPolicy(policy: AutomationPolicy): void {
+  policyRevision.value++
   form.enabled = policy.enabled
   form.dry_run = policy.dry_run
   form.auto_identify = policy.auto_identify
@@ -207,6 +214,9 @@ function applyPolicy(policy: AutomationPolicy): void {
   form.site_ids = [...policy.site_ids]
   form.media_types = [...policy.media_types]
   form.minimum_score = policy.minimum_score
+  form.era_scores = [...(policy.era_scores ?? [])]
+  form.scarcity_discount = policy.scarcity_discount ?? 0
+  form.verify_episode_ranges = policy.verify_episode_ranges ?? false
   form.minimum_seeders = policy.minimum_seeders
   form.max_size_gib = policy.max_size_bytes
     ? String(Math.round((policy.max_size_bytes / 1024 ** 3) * 10) / 10)
@@ -413,6 +423,9 @@ async function persistFormPolicy(): Promise<AutomationPolicy> {
     site_ids: form.site_ids,
     media_types: form.media_types,
     minimum_score: form.minimum_score,
+    era_scores: form.era_scores,
+    scarcity_discount: form.scarcity_discount,
+    verify_episode_ranges: form.verify_episode_ranges,
     minimum_seeders: form.minimum_seeders,
     max_size_bytes: maxSize ? Math.round(maxSize) : null,
     allow_warnings: form.allow_warnings,
@@ -589,14 +602,14 @@ onBeforeUnmount(() => {
               type="number"
               min="0"
               max="1"
-              step="0.05"
+              step="0.01"
             />
             <span v-if="scorePassing" class="field-hint score-hint">
               最近 {{ scoreDistribution?.window_days }} 天的
               {{ scorePassing.total }} 个候选里，约
               <strong>{{ scorePassing.passing }}</strong> 个（{{
                 Math.round(scorePassing.rate * 100)
-              }}%）能过这条线
+              }}%）达到基础分。包含身份或集数不符的资源，实际可选数量见「策略模拟」。
             </span>
             <span v-if="scoreDistribution && scoreDistribution.total > 0" class="score-chart">
               <span
@@ -619,7 +632,10 @@ onBeforeUnmount(() => {
           </label>
         </div>
         <p class="muted">
-          当前站点：AvistaZ。真实下载还要求部署环境启用 ENABLE_QB_WRITE。
+          当前站点为 AvistaZ。真实下载还要求部署环境启用 ENABLE_QB_WRITE。
+          <span v-if="form.era_scores.length">已设置分年代最低分 {{ form.era_scores.join(' / ') }}。</span>
+          <span v-if="form.scarcity_discount">连续未匹配降幅 {{ form.scarcity_discount }}。</span>
+          <span v-if="form.verify_episode_ranges">已启用连续集号核验。</span>
         </p>
       </div>
 
@@ -916,6 +932,15 @@ onBeforeUnmount(() => {
             />
           </label>
         </div>
+      </div>
+
+      <div v-show="activeTab === 'simulate'" class="tab-panel" role="tabpanel">
+        <StrategySimulator
+          :rules="{ minimum_score: form.minimum_score, era_scores: form.era_scores,
+                    scarcity_discount: form.scarcity_discount, verify_episode_ranges: form.verify_episode_ranges }"
+          :revision="policyRevision"
+          @apply="Object.assign(form, $event)"
+        />
       </div>
 
       <div class="filter-actions">

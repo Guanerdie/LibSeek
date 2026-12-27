@@ -11,7 +11,7 @@ from app.core.config import get_settings
 from app.db.session import get_session
 from app.errors import AppError
 from app.models.enums import MediaType
-from app.simple import activity, automation, bulk_import, cleanup, service, stats
+from app.simple import activity, automation, bulk_import, cleanup, service, simulation, stats
 from app.simple.automation_state import automation_job_outcomes, automation_run_outcomes
 from app.simple.background import queue_library_sync, queue_release_search
 from app.simple.integrations import (
@@ -78,6 +78,7 @@ from app.simple.schemas import (
     SearchCreate,
     SearchDetail,
     SearchView,
+    SimulationRequest,
     SubscriptionUpdate,
     SyncResult,
 )
@@ -789,6 +790,14 @@ async def automation_stats(
 
     del principal
     return await stats.collect_stats(session)
+
+
+@router.post("/automation/simulate")
+async def simulate_selection(
+    payload: SimulationRequest, session: Session, principal: OperatorPrincipal
+) -> dict[str, object]:
+    del principal
+    return await simulation.simulate(session, payload)
 
 
 @router.get("/automation/score-distribution")

@@ -8,6 +8,7 @@ import AutomationView from '../src/views/AutomationView.vue'
 config.global.stubs = { ...config.global.stubs, RouterLink: RouterLinkStub }
 
 const mocks = vi.hoisted(() => ({
+  simulate: vi.fn(),
   scoreDistribution: vi.fn(),
   policy: vi.fn(),
   updatePolicy: vi.fn(),
@@ -29,7 +30,7 @@ vi.mock('../src/api/client', () => ({
     cleanupPreview: mocks.cleanupPreview,
     setCleanupHold: mocks.setCleanupHold,
   },
-  statsApi: { scoreDistribution: mocks.scoreDistribution },
+  statsApi: { scoreDistribution: mocks.scoreDistribution, simulate: mocks.simulate },
 }))
 
 const policy: AutomationPolicy = {
@@ -144,6 +145,37 @@ afterEach(() => {
 })
 
 describe('automation run links', () => {
+  it('keeps replay changes isolated until explicitly applied and saved', async () => {
+    mocks.simulate.mockResolvedValueOnce({
+      window_days: 7, generated_at: '2026-12-27T03:00:00Z', searched: 3, with_results: 2,
+      eligible: 1, current: 0, proposed: 1, gained: 1, lost: 0, cooling: 1, covered: 0,
+      items: [], reasons: { '仅评分不足': 1 },
+    })
+    const wrapper = mount(AutomationView)
+    await flushPromises()
+    await wrapper.findAll('.tab-button')[4]!.trigger('click')
+    const panel = wrapper.get('.sim')
+    await panel.get('input[type="number"]').setValue(0.45)
+    await panel.get('input[type="checkbox"]').setValue(true)
+    await panel.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(mocks.simulate).toHaveBeenCalledWith(expect.objectContaining({
+      minimum_score: 0.45, window_days: 7, era_scores: [0.4, 0.45, 0.5, 0.55, 0.6],
+    }))
+    expect(panel.text()).toContain('可选 0 → 1 部')
+    expect(mocks.updatePolicy).not.toHaveBeenCalled()
+    expect(mocks.run).not.toHaveBeenCalled()
+    expect(wrapper.get('input[name="minimum_score"]').element).toHaveProperty('value', '0.7')
+    await panel.get('.report button').trigger('click')
+    expect(mocks.updatePolicy).not.toHaveBeenCalled()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updatePolicy).toHaveBeenCalledWith(expect.objectContaining({
+      minimum_score: 0.45, era_scores: [0.4, 0.45, 0.5, 0.55, 0.6],
+    }))
+    expect(panel.find('.report').exists()).toBe(false)
+  })
+
   it('shows downloads, pre-search skips, and searches without conflating success with downloads', async () => {
     mocks.latestRun.mockResolvedValue(automationRun({
       state: 'SUCCEEDED', created: 5, succeeded: 4, failed: 1,
@@ -532,11 +564,12 @@ describe('automation settings', () => {
       '搜索范围',
       '选种标准',
       '高级',
+      '策略模拟',
     ])
-    expect(panels()).toEqual(['', 'none', 'none', 'none'])
+    expect(panels()).toEqual(['', 'none', 'none', 'none', 'none'])
 
     await wrapper.findAll('.tab-button')[3]!.trigger('click')
-    expect(panels()).toEqual(['none', 'none', 'none', ''])
+    expect(panels()).toEqual(['none', 'none', 'none', '', 'none'])
     // A field on a tab that is not showing is still part of what gets saved.
     await wrapper.find('input[name="interval_minutes"]').setValue(90)
     await wrapper.findAll('.tab-button')[0]!.trigger('click')

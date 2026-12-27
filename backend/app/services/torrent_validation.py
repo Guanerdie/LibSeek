@@ -42,6 +42,7 @@ def validate_torrent(
     expected_info_hash: str | None = None,
     max_torrent_bytes: int = 10 * 1024 * 1024,
     max_files: int = 20_000,
+    expected_episodes: tuple[int, int] | None = None,
 ) -> ValidatedTorrent:
     if not payload:
         raise _invalid("种子文件为空")
@@ -102,6 +103,29 @@ def validate_torrent(
         raise _invalid("种子文件的内容大小无效")
     if total_size > _MAX_TOTAL_SIZE:
         raise _invalid("种子声明的内容大小超过安全限制")
+
+    if expected_episodes is not None:
+        # This opt-in path needs an actual, unambiguous file list, not just the title.
+        season, count = expected_episodes
+        files = info.get(b"files")
+        if not isinstance(files, list) or v2_shape:
+            raise _invalid("无法核实整季文件清单")
+        found: list[int] = []
+        for item in files:
+            path = item.get(b"path.utf-8", item.get(b"path"))
+            filename = _decode_component(path[-1], field="path")
+            if not re.search(r"(?i)\.(?:mkv|mp4|avi|ts|m4v|mov|wmv|m2ts)$", filename):
+                continue
+            identifiers = re.findall(
+                r"(?i)(?<![a-z0-9])s(\d{1,2})[. _-]*ep?(\d{1,4})(?!\d)", filename
+            )
+            if (len(identifiers) != 1 or int(identifiers[0][0]) != season
+                    or not item.get(b"length")
+                    or re.search(r"(?i)sample|trailer|preview", filename)):
+                raise _invalid("整季视频文件的季集信息不明确")
+            found.append(int(identifiers[0][1]))
+        if sorted(found) != list(range(1, count + 1)):
+            raise _invalid("整季视频文件的实际集数或编号不符")
 
     info_hash_v1 = hashlib.sha1(encoded_info).hexdigest() if v1_shape else None
     info_hash_v2 = hashlib.sha256(encoded_info).hexdigest() if meta_version == 2 else None

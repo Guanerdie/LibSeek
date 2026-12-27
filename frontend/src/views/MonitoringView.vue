@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
+import IssueCenter from '../components/IssueCenter.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
 import StatusPill from '../components/StatusPill.vue'
@@ -162,6 +163,8 @@ onMounted(load)
           </div>
         </article>
       </div>
+
+      <IssueCenter v-if="stats.issues" :issues="stats.issues" />
 
       <div class="section-heading">
         <div>

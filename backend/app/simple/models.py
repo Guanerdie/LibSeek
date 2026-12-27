@@ -442,6 +442,9 @@ class AutomationPolicy(Base):
         JSON, default=lambda: [MediaType.MOVIE.value, MediaType.TV.value], nullable=False
     )
     minimum_score: Mapped[float] = mapped_column(Float, default=0.7, nullable=False)
+    era_scores: Mapped[list[float]] = mapped_column(JSON, default=list, nullable=False)
+    scarcity_discount: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    verify_episode_ranges: Mapped[bool] = mapped_column(default=False, nullable=False)
     minimum_seeders: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     max_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     allow_warnings: Mapped[bool] = mapped_column(default=False, nullable=False)

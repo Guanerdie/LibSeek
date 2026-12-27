@@ -1015,6 +1015,7 @@ async def _submit_download_unlocked(
     qb_factory: Callable[[], QbittorrentAdapter],
     on_download: Callable[[Download], Awaitable[None]] | None = None,
     write_guard: Callable[[Download], Awaitable[None]] | None = None,
+    expected_episodes: tuple[int, int] | None = None,
     settings: Settings | None = None,
 ) -> Download:
     settings = settings or get_settings()
@@ -1118,6 +1119,7 @@ async def _submit_download_unlocked(
                 expected_info_hash=candidate.info_hash,
                 max_torrent_bytes=settings.torrent_max_bytes,
                 max_files=settings.torrent_max_files,
+                expected_episodes=expected_episodes,
             )
             info_hash = validated.info_hash_v1 or validated.info_hash_v2
             if info_hash is None:
@@ -1235,6 +1237,7 @@ async def submit_download(
     qb_factory: Callable[[], QbittorrentAdapter],
     on_download: Callable[[Download], Awaitable[None]] | None = None,
     write_guard: Callable[[Download], Awaitable[None]] | None = None,
+    expected_episodes: tuple[int, int] | None = None,
     settings: Settings | None = None,
 ) -> Download:
     async with _download_submission_lock:
@@ -1246,6 +1249,7 @@ async def submit_download(
             qb_factory=qb_factory,
             on_download=on_download,
             write_guard=write_guard,
+            expected_episodes=expected_episodes,
             settings=settings,
         )
 

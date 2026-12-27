@@ -952,6 +952,8 @@ async def test_marked_time_is_taken_after_the_library_refresh(
     start = datetime(2026, 10, 5, 15, 55, tzinfo=UTC)
     clock = {"now": start}
     monkeypatch.setattr(cleanup, "utc_now", lambda: clock["now"])
+    # The fixture and the cleanup evaluator must share the same clock.
+    monkeypatch.setitem(globals(), "utc_now", lambda: clock["now"])
     async with session_factory() as session:
         download = await _seed(session, source_item_id="slow-refresh", info_hash="c5" * 20)
         await _enable(session)

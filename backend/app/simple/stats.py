@@ -19,8 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.time import utc_now
 from app.simple.automation_state import automation_run_outcomes
 from app.simple.models import (
+    ActivityLog,
     AutomationRun,
     Download,
+    DownloadCleanupState,
     DownloadState,
     LibraryMediaItem,
     MediaState,
@@ -224,4 +226,56 @@ async def collect_stats(session: AsyncSession) -> dict[str, object]:
         "recent_runs": await _recent_runs(session),
         "library_coverage": await _library_coverage(session),
         "download_health": await _download_health(session),
+        "issues": await collect_issues(session),
     }
+
+
+async def collect_issues(session: AsyncSession) -> dict[str, object]:
+    """One entry per issue and media. Removed history must not produce alarms."""
+    now = utc_now()
+    stale = now - timedelta(hours=24)
+    seen: set[tuple[str, str]] = set()
+    items: list[dict[str, object]] = []
+    records = await session.execute(
+        select(Download, LibraryMediaItem.title, LibraryMediaItem.library_confirmed_at)
+        .join(LibraryMediaItem, LibraryMediaItem.id == Download.media_id)
+        .where(Download.cleanup_state.not_in(
+            [DownloadCleanupState.DELETED, DownloadCleanupState.VANISHED]
+        )).order_by(Download.created_at.desc())
+    )
+    for download, title, confirmed in records:
+        kind = ""
+        when = _as_utc(download.updated_at)
+        if download.state in (DownloadState.SEEDING, DownloadState.COMPLETED):
+            if download.completed_at and (
+                not confirmed or _as_utc(confirmed) < _as_utc(download.completed_at)
+            ):
+                kind = "pending"
+                when = _as_utc(download.completed_at)
+        elif download.state in (DownloadState.ERROR, DownloadState.OUTCOME_UNKNOWN):
+            kind = "error"
+        elif download.state in (DownloadState.QUEUED, DownloadState.DOWNLOADING,
+                                DownloadState.SUBMITTING) and when <= stale:
+            kind = "stalled"
+        key = (kind, download.media_id)
+        if not kind or key in seen:
+            continue
+        seen.add(key)
+        items.append({
+            "kind": kind, "media_id": download.media_id, "title": title,
+            "since": when, "hours": max(0, int((now - when).total_seconds() / 3600)),
+            "progress": download.progress, "state": download.state.value,
+            "marked": download.cleanup_state == DownloadCleanupState.MARKED,
+        })
+    events = ("NEXTFIND_SYNCED", "AUTOMATION_SYNC_FAILED", "DOWNLOAD_CLEANUP_SKIPPED",
+              "DOWNLOAD_SUBMITTED")
+    recent = await session.execute(
+        select(ActivityLog.event, func.count(), func.max(ActivityLog.created_at))
+        .where(ActivityLog.created_at >= now - timedelta(days=7), ActivityLog.event.in_(events))
+        .group_by(ActivityLog.event)
+    )
+    counts = {event: {"count": count, "latest": _as_utc(latest)} for event, count, latest in recent}
+    last = await session.scalar(select(func.max(ActivityLog.created_at))
+                                .where(ActivityLog.event == "DOWNLOAD_SUBMITTED"))
+    return {"items": sorted(items, key=lambda item: str(item["since"])), "events": counts,
+            "last_submission": _as_utc(last) if last else None}

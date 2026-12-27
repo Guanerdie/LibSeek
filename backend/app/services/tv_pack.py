@@ -79,6 +79,33 @@ _PARTIAL_NUMBERED_PACK = re.compile(
 )
 
 
+_FULL_RANGE = re.compile(
+    r"(?i)\bs(\d{1,2})[ ._-]*ep?0*1[ ._]*[-~–—][ ._]*(?:ep?)?(\d{1,3})\b"
+)
+
+
+def verified_episode_range(
+    title: str, seasons: Sequence[int], episodes: Sequence[str], file_count: int | None,
+    completed: dict[int, int],
+) -> tuple[int, int] | None:
+    """Require independent agreement on season, contiguous coverage and aired count."""
+    match = _FULL_RANGE.search(title)
+    if match is None:
+        return None
+    season, count = map(int, match.groups())
+    if (season < 1 or not 2 <= count <= 201 or list(seasons) != [season]
+            or completed.get(season) != count or (file_count or 0) < count):
+        return None
+    if list(episodes) != [f"S{season:02d}E{i:02d}" for i in range(1, count + 1)]:
+        return None
+    remaining = _FULL_RANGE.sub(" ", title, count=1)
+    if re.search(r"(?i)\b(?:s\d+|e(?:p|pisode)?\d+|season\s*\d+|part|vol|pt|cour)\b", remaining):
+        return None
+    if classify_tv_pack(remaining, seasons=[season], file_count=file_count) is None:
+        return None
+    return season, count
+
+
 def classify_tv_pack(
     title: str,
     *,
